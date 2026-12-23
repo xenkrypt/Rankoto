@@ -22,7 +22,18 @@ PRODUCTS_PER_LOCALE = 50_000
 VALIDATION_SHARE = 0.10
 
 BASELINE_RESULTS_PATH = RESULTS_DIR / "baselines_validation.csv"
+COMPARISON_PATH = RESULTS_DIR / "comparison_validation.csv"
+
+EMBEDDINGS_DIR = ROOT_DIR / "data" / "embeddings"
+E5_MODEL = "intfloat/multilingual-e5-small"
+E5_BATCH_SIZE = 16
+E5_CHUNK_SIZE = 512
+ESTIMATE_SAMPLE_SIZE = 256
+
+CPU_THREADS = 2
+PAUSE_RATIO = 1.0
 
 TOP_K = 50
+RRF_K = 60
 NDCG_K = 10
 RECALL_K = 50

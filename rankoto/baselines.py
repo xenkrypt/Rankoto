@@ -6,6 +6,11 @@ from rankoto.search import SCORERS, search_queries
 from rankoto.text import tokenize
 
 
+def queries_of(judgements: pd.DataFrame) -> dict[int, str]:
+    unique = judgements.drop_duplicates("query_id")
+    return dict(zip(unique["query_id"], unique["query"]))
+
+
 def evaluate_locale(
     locale: str, judgements: pd.DataFrame, catalogue: pd.DataFrame
 ) -> list[dict]:
@@ -14,8 +19,7 @@ def evaluate_locale(
     product_ids = products["product_id"].to_numpy()
 
     judgements = judgements[judgements["product_locale"] == locale]
-    unique = judgements.drop_duplicates("query_id")
-    queries = dict(zip(unique["query_id"], unique["query"]))
+    queries = queries_of(judgements)
 
     rows = []
     for method, build_scorer in SCORERS.items():
