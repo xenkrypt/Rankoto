@@ -45,13 +45,17 @@ def recall_at_k(
     return len(relevant.intersection(ranked_ids[:k])) / len(relevant)
 
 
-def evaluate(
-    rankings: dict[int, list[str]], judgements: pd.DataFrame
-) -> dict[str, float]:
-    labels_of = {
+def labels_by_query(judgements: pd.DataFrame) -> dict[int, dict[str, str]]:
+    return {
         query_id: dict(zip(rows["product_id"], rows["esci_label"]))
         for query_id, rows in judgements.groupby("query_id")
     }
+
+
+def evaluate(
+    rankings: dict[int, list[str]], judgements: pd.DataFrame
+) -> dict[str, float]:
+    labels_of = labels_by_query(judgements)
     missing = labels_of.keys() - rankings.keys()
     if missing:
         raise ValueError(

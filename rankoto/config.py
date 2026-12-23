@@ -24,6 +24,24 @@ VALIDATION_SHARE = 0.10
 BASELINE_RESULTS_PATH = RESULTS_DIR / "baselines_validation.csv"
 COMPARISON_PATH = RESULTS_DIR / "comparison_validation.csv"
 
+RANKER_CHECK_PATH = RESULTS_DIR / "baseline_rankers_validation.csv"
+FOREST_TREES = 200
+FOREST_MIN_LEAF = 20
+LAMBDAMART_TRIALS_PATH = RESULTS_DIR / "lambdamart_settings.csv"
+LAMBDAMART_SETTINGS = [
+    {"num_leaves": 7, "min_child_samples": 50},
+    {"num_leaves": 15, "min_child_samples": 50},
+    {"num_leaves": 31, "min_child_samples": 20},
+]
+LAMBDAMART_MAX_TREES = 1000
+LAMBDAMART_LEARNING_RATE = 0.05
+EARLY_STOPPING_ROUNDS = 50
+
+RERANKING_PATH = RESULTS_DIR / "reranking_validation.csv"
+IMPORTANCE_PATH = RESULTS_DIR / "feature_importance.csv"
+QUERY_SCORES_PATH = RESULTS_DIR / "reranking_queries.csv"
+
+FEATURES_DIR = ROOT_DIR / "data" / "features"
 EMBEDDINGS_DIR = ROOT_DIR / "data" / "embeddings"
 E5_MODEL = "intfloat/multilingual-e5-small"
 E5_BATCH_SIZE = 16
