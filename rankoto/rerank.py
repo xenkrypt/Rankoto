@@ -51,21 +51,42 @@ def fused_candidates(
     return fuse_rankings(keyword, semantic)
 
 
-def rerank(
+def candidate_features(
     index: FeatureIndex,
     queries: dict[int, str],
     query_vectors: dict[int, np.ndarray],
     candidates: dict[int, list[str]],
+) -> dict[int, np.ndarray]:
+    return {
+        query_id: pair_features(index, queries[query_id], query_vectors[query_id], ids)
+        for query_id, ids in candidates.items()
+    }
+
+
+def rerank(
+    candidates: dict[int, list[str]],
+    features: dict[int, np.ndarray],
     scorers: Scorers,
 ) -> dict[str, dict[int, list[str]]]:
-    rankings: dict[str, dict[int, list[str]]] = {name: {} for name in scorers}
-    for query_id, product_ids in candidates.items():
-        features = pair_features(
-            index, queries[query_id], query_vectors[query_id], product_ids
-        )
-        for name, score in scorers.items():
-            rankings[name][query_id] = rank_by_scores(score(features), product_ids)
-    return rankings
+    return {
+        name: {
+            query_id: rank_by_scores(score(features[query_id]), ids)
+            for query_id, ids in candidates.items()
+        }
+        for name, score in scorers.items()
+    }
+
+
+def reranked_ndcg(
+    candidates: dict[int, list[str]],
+    features: dict[int, np.ndarray],
+    judgements: pd.DataFrame,
+) -> Callable[[LGBMRanker], float]:
+    def score(model: LGBMRanker) -> float:
+        ranked = rerank(candidates, features, {"ranker": model.predict})["ranker"]
+        return evaluate(ranked, judgements)[f"ndcg@{config.NDCG_K}"]
+
+    return score
 
 
 def query_scores(
@@ -95,17 +116,26 @@ def feature_importance(
     )
 
 
-def train_scorers(locale: str) -> tuple[Scorers, pd.DataFrame]:
-    train, validation = load_train_and_validation(locale)
+def train_rankers(
+    train: pd.DataFrame,
+    validation: pd.DataFrame,
+    selection_score: Callable[[LGBMRanker], float],
+) -> tuple[dict[str, BaseEstimator], pd.DataFrame, pd.DataFrame]:
     rankers = {
         name: train_ranker(ranker, train) for name, ranker in build_rankers().items()
     }
-    lambdamart, _ = train_lambdamart(train, validation)
-    scorers: Scorers = {
-        name: partial(exact_probability, ranker) for name, ranker in rankers.items()
+    lambdamart, trials = train_lambdamart(train, validation, selection_score)
+    importance = feature_importance(rankers, lambdamart)
+    return rankers | {"LambdaMART": lambdamart}, importance, trials
+
+
+def scorers_of(rankers: dict[str, BaseEstimator]) -> Scorers:
+    return {
+        name: ranker.predict
+        if isinstance(ranker, LGBMRanker)
+        else partial(exact_probability, ranker)
+        for name, ranker in rankers.items()
     }
-    scorers["LambdaMART"] = lambdamart.predict
-    return scorers, feature_importance(rankers, lambdamart)
 
 
 def main() -> None:
@@ -114,7 +144,7 @@ def main() -> None:
     validation = judgements[judgements["split"] == "validation"]
     model = load_model()
 
-    rows, importances, per_query = [], [], []
+    rows, importances, per_query, settings = [], [], [], []
     for locale in config.LOCALES:
         products = catalogue[catalogue["product_locale"] == locale]
         product_ids = products["product_id"].to_numpy()
@@ -126,21 +156,25 @@ def main() -> None:
         encoded = encode(model, list(queries.values()), QUERY_PREFIX)
         candidates = fused_candidates(model, index, product_ids, queries)
 
-        scorers, importance = train_scorers(locale)
-        reranked = rerank(index, queries, dict(zip(queries, encoded)), candidates, scorers)
-        rankings = {"Fusion": candidates} | reranked
+        features = candidate_features(index, queries, dict(zip(queries, encoded)), candidates)
+        rankers, importance, trials = train_rankers(
+            *load_train_and_validation(locale), reranked_ndcg(candidates, features, judged)
+        )
+        rankings = {"Fusion": candidates} | rerank(candidates, features, scorers_of(rankers))
+        settings.append(trials.assign(locale=locale))
 
         for method, ranked in rankings.items():
             rows.append({"locale": locale, "method": method, **evaluate(ranked, judged)})
         importances.append(importance.assign(locale=locale))
         per_query.append(query_scores(rankings, judged).assign(locale=locale))
 
-    config.RESULTS_DIR.mkdir(exist_ok=True)
+    config.RANKING_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     results = pd.DataFrame(rows)
     importances = pd.concat(importances)
     results.to_csv(config.RERANKING_PATH, index=False, float_format="%.4f")
     importances.to_csv(config.IMPORTANCE_PATH, index=False, float_format="%.4f")
     pd.concat(per_query).to_csv(config.QUERY_SCORES_PATH, index=False, float_format="%.4f")
+    pd.concat(settings).to_csv(config.LAMBDAMART_TRIALS_PATH, index=False, float_format="%.4f")
     print(results.to_string(index=False, float_format="%.4f"))
     print()
     print(importances.to_string(index=False, float_format="%.4f"))

@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 from sentence_transformers import SentenceTransformer
 
@@ -11,21 +12,28 @@ from rankoto.semantic import semantic_rankings
 from rankoto.text import tokenize
 
 
-def rank_all_methods(
-    model: SentenceTransformer,
-    locale: str,
-    queries: dict[int, str],
-    products: pd.DataFrame,
+def keyword_rankings(
+    locale: str, queries: dict[int, str], products: pd.DataFrame
 ) -> dict[str, dict[int, list[str]]]:
     product_ids = products["product_id"].to_numpy()
     documents = [tokenize(text, locale) for text in products["text"]]
-    rankings = {
+    return {
         method: search_queries(
             build_scorer(documents), queries, product_ids, locale, config.TOP_K
         )
         for method, build_scorer in SCORERS.items()
     }
-    vectors = load_embeddings(embeddings_path(locale), products)
+
+
+def rank_all_methods(
+    model: SentenceTransformer,
+    locale: str,
+    queries: dict[int, str],
+    products: pd.DataFrame,
+    vectors: np.ndarray,
+) -> dict[str, dict[int, list[str]]]:
+    product_ids = products["product_id"].to_numpy()
+    rankings = keyword_rankings(locale, queries, products)
     rankings["e5"] = semantic_rankings(model, queries, vectors, product_ids, config.TOP_K)
     rankings["Fusion"] = fuse_rankings(rankings["BM25"], rankings["e5"])
     return rankings
@@ -43,7 +51,8 @@ def main() -> None:
     for locale in config.LOCALES:
         judged = validation[validation["product_locale"] == locale]
         products = catalogue[catalogue["product_locale"] == locale]
-        rankings = rank_all_methods(model, locale, queries_of(judged), products)
+        vectors = load_embeddings(embeddings_path(locale), products)
+        rankings = rank_all_methods(model, locale, queries_of(judged), products, vectors)
         for method, ranked in rankings.items():
             scores = evaluate(ranked, judged)
             rows.append({"locale": locale, "method": method, **scores})

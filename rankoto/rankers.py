@@ -1,3 +1,7 @@
+import pickle
+from collections.abc import Callable
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 from lightgbm import LGBMRanker, early_stopping
@@ -87,23 +91,38 @@ def validation_score(model: LGBMRanker) -> float:
 
 
 def train_lambdamart(
-    train: pd.DataFrame, validation: pd.DataFrame
+    train: pd.DataFrame,
+    validation: pd.DataFrame,
+    selection_score: Callable[[LGBMRanker], float],
 ) -> tuple[LGBMRanker, pd.DataFrame]:
     models = [
         fit_lambdamart(train, validation, setting)
         for setting in config.LAMBDAMART_SETTINGS
     ]
+    scores = [selection_score(model) for model in models]
     trials = pd.DataFrame(
         [
             {
                 **setting,
                 "trees": model.best_iteration_,
-                f"ndcg@{config.NDCG_K}": validation_score(model),
+                f"labelled_ndcg@{config.NDCG_K}": validation_score(model),
+                f"reranked_ndcg@{config.NDCG_K}": score,
             }
-            for setting, model in zip(config.LAMBDAMART_SETTINGS, models)
+            for setting, model, score in zip(config.LAMBDAMART_SETTINGS, models, scores)
         ]
     )
-    return max(models, key=validation_score), trials
+    return models[int(np.argmax(scores))], trials
+
+
+def save_rankers(rankers: dict[str, BaseEstimator], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(pickle.dumps(rankers))
+
+
+def load_rankers(path: Path) -> dict[str, BaseEstimator]:
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing {path}. Run `python -m rankoto.compare_rankers` first.")
+    return pickle.loads(path.read_bytes())
 
 
 def load_feature_table(locale: str) -> pd.DataFrame:
@@ -143,19 +162,9 @@ def main() -> None:
     results = pd.DataFrame(
         [row for locale in config.LOCALES for row in check_locale(locale)]
     )
-    config.RESULTS_DIR.mkdir(exist_ok=True)
+    config.RANKING_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     results.to_csv(config.RANKER_CHECK_PATH, index=False, float_format="%.4f")
     print(results.to_string(index=False, float_format="%.4f"))
-
-    trials = pd.concat(
-        [
-            train_lambdamart(*load_train_and_validation(locale))[1].assign(locale=locale)
-            for locale in config.LOCALES
-        ]
-    )
-    trials.to_csv(config.LAMBDAMART_TRIALS_PATH, index=False, float_format="%.4f")
-    print("\nLambdaMART settings, scored on labelled validation pairs")
-    print(trials.to_string(index=False, float_format="%.4f"))
 
 
 if __name__ == "__main__":

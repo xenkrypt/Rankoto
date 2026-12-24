@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import faiss
 import numpy as np
 from sentence_transformers import SentenceTransformer
@@ -9,6 +11,11 @@ def build_index(vectors: np.ndarray) -> faiss.IndexFlatIP:
     index = faiss.IndexFlatIP(vectors.shape[1])
     index.add(vectors)
     return index
+
+
+def save_index(vectors: np.ndarray, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    faiss.write_index(build_index(vectors), str(path))
 
 
 def search_index(

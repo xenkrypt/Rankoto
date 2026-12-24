@@ -3,6 +3,7 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+import faiss
 import numpy as np
 import pandas as pd
 from rank_bm25 import BM25Okapi
@@ -16,6 +17,9 @@ from rankoto.embed import (
     load_embeddings,
     load_model,
 )
+from rankoto.fusion import rrf_scores
+from rankoto.search import top_products
+from rankoto.semantic import build_index, search_index
 from rankoto.text import clean_text, tokenize
 
 FEATURE_NAMES = [
@@ -24,6 +28,7 @@ FEATURE_NAMES = [
     "brand_match",
     "word_overlap",
     "title_length",
+    "fusion_score",
 ]
 TABLE_SPLITS = ["train", "validation"]
 BRACKETS = re.compile(r"[()\[\]【】]")
@@ -34,6 +39,8 @@ class FeatureIndex:
     locale: str
     bm25: BM25Okapi
     vectors: np.ndarray
+    product_ids: np.ndarray
+    semantic: faiss.IndexFlatIP
     row_of: dict[str, int]
     titles: list[list[str]]
     brands: list[list[str]]
@@ -70,23 +77,49 @@ def build_feature_index(
         locale=locale,
         bm25=BM25Okapi([tokenize(text, locale) for text in products["text"]]),
         vectors=vectors,
+        product_ids=products["product_id"].to_numpy(),
+        semantic=build_index(vectors),
         row_of={product_id: row for row, product_id in enumerate(products["product_id"])},
         titles=[tokenize(clean_text(title), locale) for title in products["product_title"]],
         brands=[brand_names(brand, locale) for brand in products["product_brand"]],
     )
 
 
+def fusion_scores(
+    index: FeatureIndex, keyword_scores: np.ndarray, query_vector: np.ndarray
+) -> dict[str, float]:
+    keyword = top_products(keyword_scores, index.product_ids, config.TOP_K)
+    semantic = search_index(
+        index.semantic, query_vector[None], index.product_ids, config.TOP_K
+    )[0]
+    return rrf_scores([keyword, semantic], config.RRF_K)
+
+
 def pair_features(
     index: FeatureIndex, query: str, query_vector: np.ndarray, product_ids: list[str]
 ) -> np.ndarray:
     tokens = tokenize(query, index.locale)
+    keyword_scores = index.bm25.get_scores(tokens)
+    fused = fusion_scores(index, keyword_scores, query_vector)
+    return feature_matrix(index, tokens, query_vector, product_ids, keyword_scores, fused)
+
+
+def feature_matrix(
+    index: FeatureIndex,
+    tokens: list[str],
+    query_vector: np.ndarray,
+    product_ids: list[str],
+    keyword_scores: np.ndarray,
+    fused: dict[str, float],
+) -> np.ndarray:
     rows = [index.row_of[product_id] for product_id in product_ids]
     columns = [
-        index.bm25.get_batch_scores(tokens, rows),
+        keyword_scores[rows],
         index.vectors[rows] @ query_vector,
         [brand_match(tokens, index.brands[row]) for row in rows],
         [word_overlap(tokens, index.titles[row]) for row in rows],
         [len(index.titles[row]) for row in rows],
+        [fused.get(product_id, 0.0) for product_id in product_ids],
     ]
     return np.column_stack(columns).astype(np.float64)
 
