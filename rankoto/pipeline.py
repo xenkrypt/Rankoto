@@ -27,7 +27,7 @@ from rankoto.text import tokenize
 @dataclass
 class Searcher:
     index: FeatureIndex
-    tfidf: Scorer
+    tfidf: Scorer | None
     model: SentenceTransformer
     scorers: Scorers
 
@@ -39,14 +39,23 @@ class QueryRun:
 
 
 def load_searcher(
-    variant: str, model: SentenceTransformer, locale: str, products: pd.DataFrame
+    variant: str,
+    model: SentenceTransformer,
+    locale: str,
+    products: pd.DataFrame,
+    rankers: tuple[str, ...] | None = None,
+    with_tfidf: bool = True,
 ) -> Searcher:
     vectors = load_embeddings(embeddings_path(locale, variant), products, model_id(variant))
+    scorers = scorers_of(load_rankers(rankers_path(variant, locale)))
+    tfidf = None
+    if with_tfidf:
+        tfidf = tfidf_scorer([tokenize(text, locale) for text in products["text"]])
     return Searcher(
         index=build_feature_index(locale, products, vectors),
-        tfidf=tfidf_scorer([tokenize(text, locale) for text in products["text"]]),
+        tfidf=tfidf,
         model=model,
-        scorers=scorers_of(load_rankers(rankers_path(variant, locale))),
+        scorers={name: scorers[name] for name in rankers or scorers},
     )
 
 
@@ -73,7 +82,6 @@ def run_query(searcher: Searcher, query: str) -> QueryRun:
         found = search_index(index.semantic, vector, index.product_ids, config.TOP_K)
         return vector[0], found[0]
 
-    tfidf_ranked, tfidf_ms = timed(tfidf)
     (tokens, keyword_scores, keyword_ranked), keyword_ms = timed(keyword)
     (vector, semantic_ranked), semantic_ms = timed(semantic)
     candidates, fusion_ms = timed(
@@ -93,19 +101,15 @@ def run_query(searcher: Searcher, query: str) -> QueryRun:
     )
 
     run = QueryRun(
-        rankings={
-            "TF-IDF": tfidf_ranked,
-            "BM25": keyword_ranked,
-            "e5": semantic_ranked,
-            "Fusion": candidates,
-        },
+        rankings={"BM25": keyword_ranked, "e5": semantic_ranked, "Fusion": candidates},
         milliseconds={
-            "TF-IDF": tfidf_ms,
             "BM25": keyword_ms,
             "e5": semantic_ms,
             "Fusion": keyword_ms + semantic_ms + fusion_ms,
         },
     )
+    if searcher.tfidf is not None:
+        run.rankings["TF-IDF"], run.milliseconds["TF-IDF"] = timed(tfidf)
     for name, score in searcher.scorers.items():
         ranked, ranker_ms = timed(lambda: rank_by_scores(score(features), candidates))
         run.rankings[name] = ranked
